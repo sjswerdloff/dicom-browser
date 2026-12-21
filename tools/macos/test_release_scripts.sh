@@ -32,6 +32,7 @@ cleanup() {
   local out
   if [ -n "$server_pid" ] && ! out=$(kill "$server_pid" 2>&1); then echo "note: the stand-in server had already stopped: $out" >&2; fi
   rm -rf "$work"
+  if [ -n "${stray:-}" ]; then rm -f "$stray"; fi
 }
 trap cleanup EXIT
 
@@ -208,6 +209,8 @@ stage_release() {
   (cd "$d/app" && /usr/bin/ditto -c -k . "../$base-unsigned.zip")
   (cd "$d" && shasum -a 256 "$base-unsigned.zip") > "$d/$base-unsigned.sha256"
   if [ "$variant" = bad-sum ]; then printf '%064d  %s\n' 0 "$base-unsigned.zip" > "$d/$base-unsigned.sha256"; fi
+  # What the workflow run's log would print for this zip (#19).
+  EXPECT=$(cd "$d" && shasum -a 256 "$base-unsigned.zip" | cut -d' ' -f1)
   local rels
   rels=$(jq -n --arg t "$tag" --argjson p "$pre" --arg z "$d/$base-unsigned.zip" --arg s "$d/$base-unsigned.sha256" \
     --arg zn "$base-unsigned.zip" --arg sn "$base-unsigned.sha256" \
@@ -224,7 +227,7 @@ for f in developer_id_application.key developer_id_application.pem developer_id_
   AuthKey_ABC123.p8 issuer_id.txt; do printf 'not a key\n' > "$keys/$f"; done
 (umask 077 && printf '%s\n' "$token" > "$work/token")
 studio() { # runs the tool with a private TMPDIR, so a kept work directory lands inside $work
-  TMPDIR="$work/tmp" SIGNING_DIR="$keys" "$st" --api "$api" --repo "$repo" "$@"
+  TMPDIR="$work/tmp" SIGNING_DIR="$keys" "$st" --api "$api" --repo "$repo" --expect-sha256 "$EXPECT" "$@"
 }
 
 stage_release good true
@@ -239,19 +242,24 @@ for args in "--token abc $tag" "" "macos-1.2.3" "v4.5.6" "$tag $tag" "--publish 
 done
 
 run rc "$work/o" env -u GITEA_TOKEN_FILE TMPDIR="$work/tmp" SIGNING_DIR="$keys" "$st" --api "$api" --repo "$repo" "$tag"
+if [ "$rc" = 64 ] && [ ! -s "$log" ] && grep -q 'expect-sha256' "$work/o.err"; then pass "studio: no --expect-sha256 refused with 64, no request"; else failure "studio: no --expect-sha256 (rc $rc)"; fi
+run rc "$work/o" env -u GITEA_TOKEN_FILE TMPDIR="$work/tmp" SIGNING_DIR="$keys" "$st" --api "$api" --repo "$repo" --expect-sha256 ABC "$tag"
+if [ "$rc" = 64 ] && [ ! -s "$log" ]; then pass "studio: malformed --expect-sha256 refused with 64, no request"; else failure "studio: malformed --expect-sha256 (rc $rc)"; fi
+
+run rc "$work/o" env -u GITEA_TOKEN_FILE TMPDIR="$work/tmp" SIGNING_DIR="$keys" "$st" --api "$api" --repo "$repo" --expect-sha256 "$EXPECT" "$tag"
 if [ "$rc" = 1 ] && [ ! -s "$log" ] && grep -q 'GITEA_TOKEN_FILE' "$work/o.err"; then pass "studio: no GITEA_TOKEN_FILE refused before any request"; else failure "studio: no token file (rc $rc)"; fi
 
 cp "$work/token" "$work/token-open"
 chmod 644 "$work/token-open"
-run rc "$work/o" env GITEA_TOKEN_FILE="$work/token-open" TMPDIR="$work/tmp" SIGNING_DIR="$keys" "$st" --api "$api" --repo "$repo" "$tag"
+run rc "$work/o" env GITEA_TOKEN_FILE="$work/token-open" TMPDIR="$work/tmp" SIGNING_DIR="$keys" "$st" --api "$api" --repo "$repo" --expect-sha256 "$EXPECT" "$tag"
 if [ "$rc" = 1 ] && [ ! -s "$log" ] && grep -q 'readable by group or others' "$work/o.err"; then pass "studio: world-readable token file refused"; else failure "studio: open token file (rc $rc)"; fi
 
 mkdir -m 700 "$work/empty-signing"
-run rc "$work/o" env GITEA_TOKEN_FILE="$work/token" TMPDIR="$work/tmp" SIGNING_DIR="$work/empty-signing" "$st" --api "$api" --repo "$repo" "$tag"
+run rc "$work/o" env GITEA_TOKEN_FILE="$work/token" TMPDIR="$work/tmp" SIGNING_DIR="$work/empty-signing" "$st" --api "$api" --repo "$repo" --expect-sha256 "$EXPECT" "$tag"
 if [ "$rc" = 1 ] && [ ! -s "$log" ] && grep -q 'AuthKey_' "$work/o.err"; then pass "studio: missing signing files refused before any request"; else failure "studio: no keys (rc $rc)"; fi
 
 stage_release good false
-run rc "$work/o" env GITEA_TOKEN_FILE="$work/token" TMPDIR="$work/tmp" SIGNING_DIR="$keys" "$st" --api "$api" --repo "$repo" "$tag"
+run rc "$work/o" env GITEA_TOKEN_FILE="$work/token" TMPDIR="$work/tmp" SIGNING_DIR="$keys" "$st" --api "$api" --repo "$repo" --expect-sha256 "$EXPECT" "$tag"
 if [ "$rc" = 1 ] && [ "$(writes)" = 0 ] && grep -q 'not a pre-release' "$work/o.err"; then pass "studio: published release refused (keys mode), writes nothing"; else failure "studio: published release (rc $rc, $(cat "$work/o.err"))"; fi
 
 set_state '{}' '[]'
@@ -276,6 +284,21 @@ done
 stage_release good true '{"download_flip": true}'
 run rc "$work/o" studio --ad-hoc "$tag"
 if [ "$rc" = 1 ] && [ "$(writes)" = 0 ] && grep -q 'sha256' "$work/o.err"; then pass "studio: download corrupted in transit refused"; else failure "studio: corrupted download (rc $rc)"; fi
+
+# #19: a zip that matches the release's own checksum but not the workflow log's is refused.
+stage_release good true
+good_expect=$EXPECT
+EXPECT=$(printf '%064d' 7)
+run rc "$work/o" studio --ad-hoc "$tag"
+EXPECT=$good_expect
+if [ "$rc" = 1 ] && [ "$(writes)" = 0 ] && grep -q "workflow run's log" "$work/o.err"; then pass "studio: zip not matching --expect-sha256 refused, writes nothing"; else failure "studio: --expect-sha256 mismatch (rc $rc, $(cat "$work/o.err"))"; fi
+
+# #20: an untracked file under installer/ would ship in the pkg, so it is refused.
+stray="$clone/tools/macos/installer/remove-previous/zz-stray-test-$$"
+printf 'stray\n' > "$stray"
+run rc "$work/o" studio --ad-hoc "$tag"
+rm -f "$stray"
+if [ "$rc" = 1 ] && [ "$(writes)" = 0 ] && grep -q 'untracked or ignored' "$work/o.err"; then pass "studio: untracked file under installer/ refused"; else failure "studio: untracked file (rc $rc, $(cat "$work/o.err"))"; fi
 
 # Positive control: the same pipeline with a good build gets all the way through.
 stage_release good true

@@ -47,8 +47,10 @@ set -euo pipefail
 
 usage() {
   cat << 'EOF'
-usage: GITEA_TOKEN_FILE=<file> sign_release_on_studio.sh [--publish] [--keep-work] [--api URL] [--repo owner/repo] <tag>
-       sign_release_on_studio.sh --ad-hoc [--keep-work] [--api URL] [--repo owner/repo] <tag>
+usage: GITEA_TOKEN_FILE=<file> sign_release_on_studio.sh --expect-sha256 <hex> [--publish] [--keep-work] [--api URL] [--repo owner/repo] <tag>
+       sign_release_on_studio.sh --ad-hoc --expect-sha256 <hex> [--keep-work] [--api URL] [--repo owner/repo] <tag>
+--expect-sha256: the unsigned zip's sha256 as printed in the release workflow run's log (not from
+the release itself, which anyone who can write releases can replace).
 See the header of this script for the environment variables.
 EOF
 }
@@ -57,6 +59,7 @@ EOF
 publish=0
 adhoc=0
 keep=0
+expect=""
 api="http://gitea-server:3000/api/v1"
 repo="The_Kindled/dicom-browser"
 tag=""
@@ -65,6 +68,9 @@ while [ $# -gt 0 ]; do
     --publish) publish=1; shift ;;
     --ad-hoc) adhoc=1; shift ;;
     --keep-work) keep=1; shift ;;
+    --expect-sha256)
+      [ $# -ge 2 ] || { echo "--expect-sha256 needs a value" >&2; usage >&2; exit 64; }
+      expect=$2; shift 2 ;;
     --api)
       [ $# -ge 2 ] || { echo "--api needs a value" >&2; usage >&2; exit 64; }
       api="${2%/}"; shift 2 ;;
@@ -79,6 +85,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$tag" ] || { echo "no tag given" >&2; usage >&2; exit 64; }
+# #19: the release's own checksum file shows the download is intact, not who built the zip.
+[[ "$expect" =~ ^[0-9a-f]{64}$ ]] || { echo "--expect-sha256 <64 lowercase hex> is required: copy it from the release workflow run's log" >&2; usage >&2; exit 64; }
 [[ "$tag" =~ ^macos-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "refusing tag \"$tag\": expected macos-v<major>.<minor>.<patch>" >&2; exit 64; }
 version="${BASH_REMATCH[1]}"
 [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "refusing repository \"$repo\"" >&2; exit 64; }
@@ -177,6 +185,11 @@ if ! changed=$(/usr/bin/git -C "$clone" diff --name-only "$sha" -- tools/macos/b
   fail "could not compare this clone's packaging scripts with $sha"
 fi
 [ -z "$changed" ] || fail "this clone's packaging scripts differ from $sha's: $changed"
+# #20: git diff does not list untracked or ignored files, and pkgbuild takes installer/ dirs whole.
+if ! stray=$(/usr/bin/git -C "$clone" status --porcelain --untracked-files=all --ignored -- tools/macos/build_pkg.sh tools/macos/installer); then
+  fail "could not list untracked files under this clone's packaging scripts"
+fi
+[ -z "$stray" ] || fail "this clone has untracked or ignored files under its packaging scripts, which would ship in the pkg: $stray"
 
 work=$(umask 077 && /usr/bin/mktemp -d "${TMPDIR:-/tmp}/sign_release.XXXXXX")
 mkdir "$work/download" "$work/unpacked" "$work/out"
@@ -204,7 +217,8 @@ want=$(/usr/bin/awk -v n="$base-unsigned.zip" '$2 == n || $2 == "*" n || $2 == "
 [[ "$want" =~ ^[0-9a-f]{64}$ ]] || fail "$base-unsigned.sha256 has no single sha256 line for $base-unsigned.zip"
 have=$(/usr/bin/shasum -a 256 "$work/download/$base-unsigned.zip" | /usr/bin/cut -d' ' -f1)
 [ "$have" = "$want" ] || fail "$base-unsigned.zip: sha256 $have, the release's checksum file says $want"
-echo "sha256 $have  $base-unsigned.zip (matches the release's checksum file)"
+[ "$have" = "$expect" ] || fail "$base-unsigned.zip: sha256 $have, but the workflow run's log (--expect-sha256) says $expect; refusing to sign a zip the workflow did not report building"
+echo "sha256 $have  $base-unsigned.zip (matches the release's checksum file and --expect-sha256)"
 
 /usr/bin/ditto -x -k "$work/download/$base-unsigned.zip" "$work/unpacked" || fail "could not unpack $base-unsigned.zip"
 entries=$(cd "$work/unpacked" && /bin/ls -A)
