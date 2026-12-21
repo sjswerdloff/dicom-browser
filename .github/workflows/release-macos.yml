@@ -1,0 +1,132 @@
+name: Release macOS app
+
+# Started by hand (Actions → Release macOS app → Run workflow) on the branch to
+# release. Builds a universal "DICOM Browser.app", signs it with a Developer ID,
+# notarises and staples it, tags the commit macos-v<Cargo.toml version>, and
+# attaches the zipped app to that tag's release.
+#
+# It refuses, before tagging or publishing anything, when the tag already
+# exists on a different commit (bump the version), or a secret is missing.
+#
+# Secrets (the same names and contents as midst-editor's; see its
+# docs/macos-signing.md):
+#   CSC_LINK, CSC_KEY_PASSWORD        Developer ID Application .p12, base64, and its password
+#   APPLE_API_KEY                     App Store Connect API key: the AuthKey_<id>.p8, base64
+#   APPLE_API_KEY_ID, APPLE_API_ISSUER that key's ID, and the team's issuer ID
+#
+# The tag is macos-v<version>, not <version>: upstream tags its own releases
+# with the plain version, and the two must never collide.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write # the tag and the release
+
+concurrency:
+  group: release-macos
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Read the version and refuse a tag that names other code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          [ -n "$version" ] || { echo "::error::no version in Cargo.toml"; exit 1; }
+          tag="macos-v$version"
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha 2>/dev/null) || tagged=""
+          if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::$tag already tags $tagged, not $GITHUB_SHA. Bump the version in Cargo.toml."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "Releasing $tag from $GITHUB_SHA"
+
+      - name: Import the signing certificate into a keychain made here
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_B64: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY_B64 APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            [ -n "${!name}" ] || { echo "::error::secret for $name is not set"; exit 1; }
+          done
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kcpass=$(openssl rand -base64 24)
+          security create-keychain -p "$kcpass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          printf '%s' "$CSC_LINK" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$CSC_KEY_PASSWORD" -f pkcs12 \
+            -T /usr/bin/codesign > /dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpass" "$kc" > /dev/null
+          existing=$(security list-keychains -d user | tr -d '"' | xargs)
+          # shellcheck disable=SC2086 # the existing list is word-split on purpose
+          security list-keychains -d user -s "$kc" $existing
+          identity=$(security find-identity -v -p codesigning "$kc" \
+            | sed -n 's/^ *[0-9]*) [0-9A-F]\{40\} "\(Developer ID Application:.*\)"$/\1/p' | head -1)
+          [ -n "$identity" ] || { echo "::error::no Developer ID Application identity in the .p12"; exit 1; }
+          echo "Signing as: $identity"
+          echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          key="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY_ID.p8"
+          printf '%s' "$APPLE_API_KEY_B64" | base64 --decode > "$key"
+          echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
+
+      - name: Install the Rust toolchain for both Mac architectures
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Build and sign the universal app
+        run: UNIVERSAL=1 tools/macos/bundle.sh
+
+      - name: Notarise and staple
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          app="target/macos/DICOM Browser.app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --key "$APPLE_API_KEY_PATH" \
+            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          zip="DICOM-Browser-$VERSION-macos-universal.zip"
+          ditto -c -k --keepParent "$app" "$zip"
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
+
+      - name: Tag and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha > /dev/null 2>&1; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" --clobber
+          else
+            gh release create "$TAG" "$ZIP" --title "DICOM Browser $VERSION (macOS)" \
+              --notes "Universal (Apple Silicon and Intel), signed and notarised. NOT for clinical use."
+          fi
+
+      - name: Remove the signing keychain and key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2> /dev/null || true
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8

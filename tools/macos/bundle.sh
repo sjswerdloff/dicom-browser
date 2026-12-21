@@ -3,6 +3,7 @@
 #
 #   tools/macos/bundle.sh                 # ad-hoc signed, for this Mac
 #   SIGN_IDENTITY="Developer ID Application: …" tools/macos/bundle.sh
+#   UNIVERSAL=1 tools/macos/bundle.sh     # Apple Silicon + Intel in one binary
 #
 # Output: target/macos/DICOM Browser.app
 # The version comes from Cargo.toml. Signing with a Developer ID and
@@ -19,12 +20,22 @@ sign_identity="${SIGN_IDENTITY:--}" # "-" = ad hoc
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
 [ -n "$version" ] || { echo "bundle.sh: no version in Cargo.toml" >&2; exit 1; }
 
-cargo build --release
-
 app="target/macos/DICOM Browser.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/dicom_browser "$app/Contents/MacOS/dicom_browser"
+
+# UNIVERSAL=1: one binary for Apple Silicon and Intel (needs rustup and both
+# targets installed). Otherwise this Mac's architecture only.
+if [ "${UNIVERSAL:-0}" = "1" ]; then
+  cargo build --release --target aarch64-apple-darwin
+  cargo build --release --target x86_64-apple-darwin
+  lipo -create -output "$app/Contents/MacOS/dicom_browser" \
+    target/aarch64-apple-darwin/release/dicom_browser \
+    target/x86_64-apple-darwin/release/dicom_browser
+else
+  cargo build --release
+  cp target/release/dicom_browser "$app/Contents/MacOS/dicom_browser"
+fi
 
 # Icon: the 1024 px PNG scaled into an iconset, then packed with iconutil.
 iconset="target/macos/AppIcon.iconset"
