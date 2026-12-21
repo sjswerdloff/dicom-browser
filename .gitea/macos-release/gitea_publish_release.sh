@@ -2,7 +2,7 @@
 # Tag a commit on our Gitea (if the tag is absent), confirm the tag names that commit, create or
 # reuse the tag's release, and upload files to it.
 #
-#   tools/macos/gitea_publish_release.sh [--prerelease] <api base> <owner/repo> <tag> <commit sha> <title> <notes file> <file>...
+#   .gitea/macos-release/gitea_publish_release.sh [--prerelease] <api base> <owner/repo> <tag> <commit sha> <title> <notes file> <file>...
 #
 # Needs GITEA_TOKEN with write access to the repository's code (the tag) and releases.
 #
@@ -29,7 +29,7 @@ notes_file="$6"
 shift 6
 
 here="$(dirname "$0")"
-# shellcheck source=tools/macos/lib_gitea.sh
+# shellcheck source=.gitea/macos-release/lib_gitea.sh
 . "$here/lib_gitea.sh"
 
 fail() {

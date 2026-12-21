@@ -2,9 +2,9 @@
 # Sign "DICOM Browser.app" with a Developer ID Application identity (hardened runtime), notarise it,
 # staple it, assess it, and zip it.
 #
-#   tools/macos/sign_app.sh <identity dir> <notary dir> <app> <out zip>
-#   tools/macos/sign_app.sh --no-notarize - - <app> <out zip>     # local test: ad-hoc signature
-#   tools/macos/sign_app.sh --no-notarize <identity dir> - <app> <out zip>   # local test: keychain path
+#   .gitea/macos-release/sign_app.sh <identity dir> <notary dir> <app> <out zip>
+#   .gitea/macos-release/sign_app.sh --no-notarize - - <app> <out zip>     # local test: ad-hoc signature
+#   .gitea/macos-release/sign_app.sh --no-notarize <identity dir> - <app> <out zip>   # local test: keychain path
 #
 #   <identity dir>  key.pem and cert.pem (Developer ID Application); the throwaway keychain is made
 #                   here and deleted on exit
@@ -23,7 +23,7 @@ notary_dir="$2"
 app="$3"
 out_zip="$4"
 
-# shellcheck source=tools/macos/lib_signing.sh
+# shellcheck source=.gitea/macos-release/lib_signing.sh
 . "$(dirname "$0")/lib_signing.sh"
 
 [ "$(/usr/bin/uname -s)" = Darwin ] || signing_fail "macOS only"

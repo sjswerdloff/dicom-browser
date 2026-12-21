@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Print the commit a tag names on our Gitea, or nothing if the tag does not exist.
 #
-#   tools/macos/gitea_tag_commit.sh <api base, e.g. http://gitea-server:3000/api/v1> <owner/repo> <tag>
+#   .gitea/macos-release/gitea_tag_commit.sh <api base, e.g. http://gitea-server:3000/api/v1> <owner/repo> <tag>
 #
 # GITEA_TOKEN, if set, authenticates the request (a private repository needs it).
 #
@@ -20,7 +20,7 @@ api="${1%/}"
 repo="$2"
 tag="$3"
 
-# shellcheck source=tools/macos/lib_gitea.sh
+# shellcheck source=.gitea/macos-release/lib_gitea.sh
 . "$(dirname "$0")/lib_gitea.sh"
 
 [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "refusing repository \"$repo\"" >&2; exit 64; }

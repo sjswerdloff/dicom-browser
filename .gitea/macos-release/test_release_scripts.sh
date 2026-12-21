@@ -2,7 +2,7 @@
 # Tests the release scripts against a stand-in Gitea (test_support/gitea_standin.py on 127.0.0.1).
 # Nothing reaches our Gitea, no key is used and no keychain is touched.
 #
-#   tools/macos/test_release_scripts.sh
+#   .gitea/macos-release/test_release_scripts.sh
 #
 # Covers:
 #   gitea_tag_commit.sh       only Gitea's exact missing-tag answer reads as "no tag"; a non-missing
