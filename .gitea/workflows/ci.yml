@@ -41,3 +41,8 @@ jobs:
       - name: Test
         timeout-minutes: 30
         run: RUST_BACKTRACE=1 cargo test --workspace
+
+      - name: Bundle (macOS .app, ad-hoc signed)
+        run: |
+          tools/macos/bundle.sh
+          plutil -p "target/macos/DICOM Browser.app/Contents/Info.plist" | grep -E 'CFBundleShortVersionString|org.nema.dicom'
