@@ -2,16 +2,24 @@
 # Tag a commit on our Gitea (if the tag is absent), confirm the tag names that commit, create or
 # reuse the tag's release, and upload files to it.
 #
-#   tools/macos/gitea_publish_release.sh <api base> <owner/repo> <tag> <commit sha> <title> <notes file> <file>...
+#   tools/macos/gitea_publish_release.sh [--prerelease] <api base> <owner/repo> <tag> <commit sha> <title> <notes file> <file>...
 #
 # Needs GITEA_TOKEN with write access to the repository's code (the tag) and releases.
+#
+# --prerelease  create the release marked as a pre-release, and refuse to reuse a release that is
+#               not one. The release workflow uses it for the unsigned build: a release that is no
+#               longer a pre-release has been signed and published by sign_release_on_studio.sh
+#               --publish, and an unsigned rebuild must not be added to it.
 #
 # Refuses, before touching the release, when the tag names any other commit, including when it
 # appeared between the workflow's first check and this one. A file whose name is already attached
 # to the release is replaced: the tag names this commit, so it is a rebuild of the same code.
 set -euo pipefail
 
-[ $# -ge 7 ] || { echo "usage: $0 <api base> <owner/repo> <tag> <commit sha> <title> <notes file> <file>..." >&2; exit 64; }
+usage() { echo "usage: $0 [--prerelease] <api base> <owner/repo> <tag> <commit sha> <title> <notes file> <file>..." >&2; }
+prerelease=false
+if [ "${1:-}" = --prerelease ]; then prerelease=true; shift; fi
+[ $# -ge 7 ] || { usage; exit 64; }
 api="${1%/}"
 repo="$2"
 tag="$3"
@@ -54,40 +62,32 @@ fi
 echo "$tag names $sha"
 
 # 2. The release. The tag lookup above has just proved the repository answers, so a 404 here is
-# "no release for this tag" (Gitea's body is a bare "not found" either way).
-gitea_api GET "$api/repos/$repo/releases/tags/$tag"
-case "$GITEA_HTTP" in
-  200) ;;
-  404)
+# "no release for this tag".
+rc=0
+gitea_release_by_tag "$api" "$repo" "$tag" || rc=$?
+case "$rc" in
+  0)
+    is_pre=$(/usr/bin/jq -r '.prerelease' "$GITEA_BODY")
+    if [ "$prerelease" = true ] && [ "$is_pre" != true ]; then
+      fail "the release for $tag is not a pre-release (prerelease: $is_pre): it has been published. Not adding an unsigned build to it; bump the version."
+    fi
+    echo "reusing release $GITEA_RELEASE_ID for $tag"
+    ;;
+  2)
     payload=$(/usr/bin/jq -nc --arg t "$tag" --arg s "$sha" --arg n "$title" --rawfile b "$notes_file" \
-      '{tag_name: $t, target_commitish: $s, name: $n, body: $b, draft: false, prerelease: false}')
+      --argjson p "$prerelease" '{tag_name: $t, target_commitish: $s, name: $n, body: $b, draft: false, prerelease: $p}')
     gitea_api POST "$api/repos/$repo/releases" -H 'Content-Type: application/json' --data "$payload"
     [ "$GITEA_HTTP" = 201 ] || fail "creating the release for $tag: HTTP $GITEA_HTTP \"$(gitea_api_message)\""
-    echo "created release for $tag"
+    GITEA_RELEASE_ID=$(/usr/bin/jq -er '.id' "$GITEA_BODY") || fail "release answer without .id: $(cat "$GITEA_BODY")"
+    [[ "$GITEA_RELEASE_ID" =~ ^[0-9]+$ ]] || fail "release id \"$GITEA_RELEASE_ID\" is not a number"
+    echo "created release $GITEA_RELEASE_ID for $tag (prerelease: $prerelease)"
     ;;
-  *) fail "looking up the release for $tag: HTTP $GITEA_HTTP \"$(gitea_api_message)\"" ;;
+  *) fail "could not look up the release for $tag" ;;
 esac
-release_id=$(/usr/bin/jq -er '.id' "$GITEA_BODY") || fail "release answer without .id: $(cat "$GITEA_BODY")"
 release_url=$(/usr/bin/jq -r '.html_url // ""' "$GITEA_BODY")
-[[ "$release_id" =~ ^[0-9]+$ ]] || fail "release id \"$release_id\" is not a number"
+release_id="$GITEA_RELEASE_ID"
 
 # 3. The files: replace any of the same name, upload, and check the size Gitea recorded.
-for f in "$@"; do
-  name=$(basename "$f")
-  gitea_api GET "$api/repos/$repo/releases/$release_id/assets"
-  [ "$GITEA_HTTP" = 200 ] || fail "listing the release's files: HTTP $GITEA_HTTP \"$(gitea_api_message)\""
-  old_ids=$(/usr/bin/jq -r --arg n "$name" '.[] | select(.name == $n) | .id' "$GITEA_BODY")
-  for old in $old_ids; do
-    gitea_api DELETE "$api/repos/$repo/releases/$release_id/assets/$old"
-    [ "$GITEA_HTTP" = 204 ] || fail "removing the old $name (asset $old): HTTP $GITEA_HTTP \"$(gitea_api_message)\""
-    echo "removed the old $name (asset $old)"
-  done
-  gitea_api POST "$api/repos/$repo/releases/$release_id/assets?name=$name" -F "attachment=@$f"
-  [ "$GITEA_HTTP" = 201 ] || fail "uploading $name: HTTP $GITEA_HTTP \"$(gitea_api_message)\""
-  size=$(/usr/bin/stat -f %z "$f")
-  got=$(/usr/bin/jq -r '.size' "$GITEA_BODY")
-  [ "$got" = "$size" ] || fail "$name: Gitea recorded $got bytes, the file has $size"
-  echo "uploaded $name ($size bytes)"
-done
+gitea_upload_assets "$api" "$repo" "$release_id" "$@" || fail "uploading to release $release_id"
 
 echo "published: ${release_url:-release $release_id}"

@@ -8,7 +8,7 @@
 #
 # Output: target/macos/DICOM Browser.app
 # The version comes from Cargo.toml. Signing with a Developer ID and
-# notarising are the release workflow's job; this script only signs.
+# notarising happen outside Gitea (sign_release_on_studio.sh); this script only signs.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -58,8 +58,7 @@ sed -e "s/@VERSION@/$version/g" -e "s/@BUNDLE_ID@/$bundle_id/g" \
 plutil -lint "$app/Contents/Info.plist" > /dev/null
 }
 
-# SIGN_ONLY=1: sign the app an earlier run assembled. The release workflow
-# builds before any signing secret is on the machine, then signs.
+# SIGN_ONLY=1: sign the app an earlier run assembled.
 if [ "${SIGN_ONLY:-0}" = "1" ]; then
   [ -d "$app" ] || { echo "bundle.sh: SIGN_ONLY=1, but $app has not been built" >&2; exit 1; }
 else

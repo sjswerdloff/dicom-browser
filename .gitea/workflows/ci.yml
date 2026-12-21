@@ -50,6 +50,9 @@ jobs:
       - name: Installer scripts (run against stand-in volumes; nothing is installed)
         run: tools/macos/test_installer.sh
 
+      - name: Release scripts (against a stand-in Gitea on localhost; no keys, nothing published)
+        run: tools/macos/test_release_scripts.sh
+
       - name: Installer package (macOS .pkg, unsigned) and its checks
         # Each check guards a failure midst-editor's installer had; the scripts say which.
         run: |
