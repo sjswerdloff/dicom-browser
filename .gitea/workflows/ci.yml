@@ -46,3 +46,17 @@ jobs:
         run: |
           tools/macos/bundle.sh
           plutil -p "target/macos/DICOM Browser.app/Contents/Info.plist" | grep -E 'CFBundleShortVersionString|org.nema.dicom'
+
+      - name: Installer scripts (run against stand-in volumes; nothing is installed)
+        run: tools/macos/test_installer.sh
+
+      - name: Installer package (macOS .pkg, unsigned) and its checks
+        # Each check guards a failure midst-editor's installer had; the scripts say which.
+        run: |
+          tools/macos/build_pkg.sh
+          version=$(plutil -extract CFBundleShortVersionString raw -o - "target/macos/DICOM Browser.app/Contents/Info.plist")
+          pkg="target/macos/DICOM-Browser-$version.pkg"
+          tools/macos/check_pkg_not_relocatable.sh "$pkg"
+          tools/macos/check_pkg_not_version_checked.sh "$pkg"
+          tools/macos/check_pkg_scripts_listed_once.sh "$pkg"
+          tools/macos/check_pkg_expected_version.sh "$pkg"
