@@ -4,6 +4,7 @@
 #   tools/macos/bundle.sh                 # ad-hoc signed, for this Mac
 #   SIGN_IDENTITY="Developer ID Application: …" tools/macos/bundle.sh
 #   UNIVERSAL=1 tools/macos/bundle.sh     # Apple Silicon + Intel in one binary
+#   SIGN_ONLY=1 SIGN_IDENTITY=… tools/macos/bundle.sh   # sign an app built earlier
 #
 # Output: target/macos/DICOM Browser.app
 # The version comes from Cargo.toml. Signing with a Developer ID and
@@ -21,6 +22,9 @@ version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
 [ -n "$version" ] || { echo "bundle.sh: no version in Cargo.toml" >&2; exit 1; }
 
 app="target/macos/DICOM Browser.app"
+
+# Build the binary and assemble the bundle (everything except signing).
+assemble() {
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
@@ -52,6 +56,15 @@ rm -rf "$iconset"
 sed -e "s/@VERSION@/$version/g" -e "s/@BUNDLE_ID@/$bundle_id/g" \
   tools/macos/Info.plist.in > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" > /dev/null
+}
+
+# SIGN_ONLY=1: sign the app an earlier run assembled. The release workflow
+# builds before any signing secret is on the machine, then signs.
+if [ "${SIGN_ONLY:-0}" = "1" ]; then
+  [ -d "$app" ] || { echo "bundle.sh: SIGN_ONLY=1, but $app has not been built" >&2; exit 1; }
+else
+  assemble
+fi
 
 # Hardened runtime only for a real identity: notarisation requires it, and an
 # ad-hoc build doesn't need it.
