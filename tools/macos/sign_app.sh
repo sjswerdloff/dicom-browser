@@ -10,9 +10,8 @@
 #                   here and deleted on exit
 #   <notary dir>    AuthKey_<id>.p8, key_id, issuer_id (App Store Connect API key)
 #
-# The release workflow runs this from a copy of tools/macos taken from the commit before the build,
-# under `env -i` with PATH=/usr/bin:/bin:/usr/sbin:/sbin. --no-notarize is for testing on a Mac
-# without the secrets: it skips notarisation, stapling and spctl, so its output is not a release.
+# sign_release_on_studio.sh runs this on the Studio, outside Gitea, under `env -i` with
+# PATH=/usr/bin:/bin:/usr/sbin:/sbin. --no-notarize is for testing on a Mac without the keys: it skips notarisation, stapling and spctl, so its output is not a release.
 set -euo pipefail
 
 usage() { echo "usage: $0 [--no-notarize] <identity dir|-> <notary dir|-> <app> <out zip>" >&2; }
