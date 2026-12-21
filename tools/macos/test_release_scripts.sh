@@ -281,15 +281,24 @@ if [ "$rc" = 1 ] && [ "$(writes)" = 0 ] && grep -q 'sha256' "$work/o.err"; then 
 stage_release good true
 run rc "$work/o" studio --ad-hoc --keep-work "$tag"
 kept=$(sed -n 's/^work directory kept: //p' "$work/o.err")
-if [ "$rc" = 0 ] && [ "$(writes)" = 0 ] && grep -q 'NOT uploaded' "$work/o" && [ -n "$kept" ] \
-  && [ -f "$kept/out/$base.zip" ] && [ -f "$kept/out/$base.pkg" ] \
-  && (cd "$kept/out" && shasum -a 256 -c "$base.sha256" > /dev/null) \
-  && /usr/bin/codesign --verify --strict "$kept/pkgroot/target/macos/DICOM Browser.app" \
-  && /usr/bin/codesign --display --verbose=2 "$kept/pkgroot/target/macos/DICOM Browser.app" 2>&1 | grep -q 'flags=.*runtime' \
-  && ! grep -q 'auth=yes' "$log"; then
+app_kept="$kept/pkgroot/target/macos/DICOM Browser.app"
+why=""
+[ "$rc" = 0 ] || why="$why rc=$rc;"
+[ "$(writes)" = 0 ] || why="$why writes=$(writes);"
+grep -q 'NOT uploaded' "$work/o" || why="$why no 'NOT uploaded' line;"
+[ -n "$kept" ] || why="$why no kept work directory;"
+[ -f "$kept/out/$base.zip" ] || why="$why no out zip;"
+[ -f "$kept/out/$base.pkg" ] || why="$why no out pkg;"
+(cd "$kept/out" && shasum -a 256 -c "$base.sha256" > /dev/null) || why="$why out sha256 mismatch;"
+/usr/bin/codesign --verify --strict "$app_kept" || why="$why codesign --verify failed;"
+# Captured, not piped into grep -q: under pipefail an early grep exit can fail the pipeline.
+display=$(/usr/bin/codesign --display --verbose=2 "$app_kept" 2>&1) || why="$why codesign --display failed;"
+[[ "$display" == *"flags="*"runtime"* ]] || why="$why no hardened runtime in: $(printf '%s' "$display" | grep 'flags=');"
+! grep -q 'auth=yes' "$log" || why="$why an authenticated request was made;"
+if [ -z "$why" ]; then
   pass "studio: --ad-hoc downloads anonymously, checks, signs (hardened runtime), builds the package, uploads nothing"
 else
-  failure "studio: --ad-hoc positive control (rc $rc): $(tail -5 "$work/o.err")"
+  failure "studio: --ad-hoc positive control:$why stderr tail: $(tail -5 "$work/o.err")"
 fi
 
 echo
