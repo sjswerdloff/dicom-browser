@@ -1,0 +1,4 @@
+# actionlint config for the Gitea workflows: actionlint -config-file .gitea/actionlint.yaml .gitea/workflows/*.yml
+self-hosted-runner:
+  labels:
+    - stuart-m3ultra-canary # the Studio (macOS host runner, user gitearunner)

@@ -1,0 +1,236 @@
+---
+# Release the macOS app from our Gitea, on the Studio. Never on GitHub: .gitea/ does not go up.
+#
+# Started by hand (Actions -> "Release macOS app" -> Run workflow) on the branch to release.
+# Builds "DICOM Browser.app" (Apple Silicon only: the runner has Homebrew Rust, no rustup), signs
+# it with Developer ID Application (hardened runtime), builds the .pkg with build_pkg.sh signed
+# with Developer ID Installer, notarises, staples and assesses both, tags the commit
+# macos-v<Cargo.toml version> (never the plain version: upstream tags its own releases with it),
+# and attaches the .pkg and the zipped app to that tag's Gitea release.
+#
+# It refuses before building when the tag already names another commit (bump the version), and
+# again before publishing. Tag lookups go through tools/macos/gitea_tag_commit.sh: only Gitea's
+# exact missing-tag answer (HTTP 404 "tag doesn't exist: <tag>") counts as "no tag"; any other
+# failure stops the run with Gitea's message.
+#
+# Secrets (repository secrets on Gitea):
+#   MACOS_APP_KEY_PEM          Developer ID Application private key, PEM
+#   MACOS_APP_CERT_PEM         Developer ID Application certificate, PEM
+#   MACOS_INSTALLER_KEY_PEM    Developer ID Installer private key, PEM
+#   MACOS_INSTALLER_CERT_PEM   Developer ID Installer certificate, PEM
+#   APPLE_API_KEY              App Store Connect API key: the AuthKey_<id>.p8, base64
+#   APPLE_API_KEY_ID           that key's id
+#   APPLE_API_ISSUER           the team's issuer id
+# Publishing uses the job token (github.token) with `contents: write` below. Gitea 28.x honours
+# `permissions:` for the job token, clamped by the repository/owner Actions settings, and
+# `contents` covers code (the tag) and releases (docs.gitea.com/usage/actions/token-permissions).
+# If the repository's settings clamp it to read, the publish step fails with Gitea's 403.
+#
+# Hygiene:
+#   - The build runs under `env -i` (HOME, PATH, TMPDIR only), so no token or secret is in its
+#     environment, and the checkout does not keep the token in .git/config.
+#   - The signing and publishing scripts run from a copy of tools/macos taken from the commit with
+#     `git archive` BEFORE the build, checked against a digest recorded then (a step output, which
+#     the build cannot rewrite). After the build, the work tree must be clean and HEAD's tree
+#     unchanged, or the run stops.
+#   - Secrets reach disk once, in a 0700 temporary directory, as 0600 files (written by shell
+#     builtins, so never in any command's argv). The signing steps run under `env -i` with
+#     PATH=/usr/bin:/bin:/usr/sbin:/sbin and get only the paths they need; Apple tools are called
+#     by absolute path. Each identity lives in a throwaway keychain with a random password; the
+#     user's keychain search list is restored and the keychain deleted when each script exits, and
+#     again by the always() cleanup, which also removes every key file.
+#
+# RESIDUAL RISK: build and signing share one host user (gitearunner). A process the build leaves
+# running, or any other job the runner executes as that user while this one is signing (a PR's CI
+# runs arbitrary code), can read the key files, the p12 password (it is on `security import`'s
+# argv for that call), the unlocked keychain and the job token, and can rewrite the release
+# scripts after their digest was checked. The hygiene above keeps secrets out of the build's
+# environment, out of logs and out of any argv other users can see (apart from the random
+# keychain and p12 passwords, which open nothing without the 0700 directory), and off the disk
+# after the run; it does
+# NOT isolate the build from the signing. Only a separate user, VM or host for signing would. Run
+# this only on commits whose code (including Cargo.lock's dependencies) you trust, and when no
+# other job is running on the Studio's runner.
+
+name: Release macOS app
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: write # the tag and the release; nothing else
+
+concurrency:
+  group: release-macos
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    name: Build, sign, notarise and publish (macOS arm64)
+    runs-on: stuart-m3ultra-canary
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Version, tag check, and a copy of the release scripts (before the build)
+        id: prepare
+        env:
+          GITEA_TOKEN: ${{ github.token }}
+          API: ${{ github.api_url }}
+        run: |
+          echo "user: $(id -un)  host: $(hostname -s)  arch: $(uname -m)"
+          [ "$(uname -m)" = arm64 ] || { echo "::error::expected an arm64 runner"; exit 1; }
+          [ "$(/usr/bin/git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::checkout is not $GITHUB_SHA"; exit 1; }
+          dirty=$(/usr/bin/git -c core.fsmonitor=false status --porcelain)
+          [ -z "$dirty" ] || { echo "::error::the checkout is not clean:"; echo "$dirty"; exit 1; }
+          [[ "$API" == */api/v1 ]] || { echo "::error::unexpected API URL \"$API\""; exit 1; }
+
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected version \"$version\" in Cargo.toml"; exit 1; }
+          tag="macos-v$version"
+          tagged=$(tools/macos/gitea_tag_commit.sh "$API" "$GITHUB_REPOSITORY" "$tag")
+          if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::$tag already tags $tagged, not $GITHUB_SHA. Bump the version in Cargo.toml."
+            exit 1
+          fi
+          echo "Releasing $tag from $GITHUB_SHA (tag ${tagged:+already }${tagged:-absent})"
+
+          work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/dicom-browser-release.XXXXXX")
+          {
+            echo "WORK=$work"
+            echo "VERSION=$version"
+            echo "TAG=$tag"
+          } >> "$GITHUB_ENV"
+          # The keychain search list as it is before anything here touches it; the cleanup restores it.
+          /usr/bin/security list-keychains -d user | /usr/bin/sed -n 's/^[[:space:]]*"\(.*\)"$/\1/p' > "$work/keychains.orig"
+          [ -s "$work/keychains.orig" ] || { echo "::error::could not read the keychain search list"; exit 1; }
+
+          mkdir "$work/src" "$work/out"
+          /usr/bin/git archive --format=tar "$GITHUB_SHA" tools/macos | /usr/bin/tar -x -C "$work/src" -f -
+          digest=$( (cd "$work/src" && find . -type f -print0 | sort -z | xargs -0 /usr/bin/shasum -a 256) | /usr/bin/shasum -a 256 | cut -d' ' -f1)
+          echo "scripts_digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "tree=$(/usr/bin/git rev-parse "$GITHUB_SHA^{tree}")" >> "$GITHUB_OUTPUT"
+          echo "release scripts: $work/src/tools/macos (sha256 of listing $digest)"
+
+      - name: Build the app (no secrets, no token, env -i)
+        run: |
+          /usr/bin/env -i HOME="$HOME" PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="${TMPDIR:-/tmp}" \
+            /bin/bash tools/macos/bundle.sh
+          lipo -archs "target/macos/DICOM Browser.app/Contents/MacOS/dicom_browser"
+
+      - name: Check the build left the source and the release scripts alone
+        env:
+          SCRIPTS_DIGEST: ${{ steps.prepare.outputs.scripts_digest }}
+          TREE: ${{ steps.prepare.outputs.tree }}
+        run: |
+          [ "$(/usr/bin/git -c core.fsmonitor=false rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::HEAD moved during the build"; exit 1; }
+          [ "$(/usr/bin/git -c core.fsmonitor=false rev-parse "HEAD^{tree}")" = "$TREE" ] || { echo "::error::HEAD's tree changed during the build"; exit 1; }
+          dirty=$(/usr/bin/git -c core.fsmonitor=false status --porcelain)
+          [ -z "$dirty" ] || { echo "::error::the build modified the work tree:"; echo "$dirty"; exit 1; }
+          digest=$( (cd "$WORK/src" && find . -type f -print0 | sort -z | xargs -0 /usr/bin/shasum -a 256) | /usr/bin/shasum -a 256 | cut -d' ' -f1)
+          [ "$digest" = "$SCRIPTS_DIGEST" ] || { echo "::error::the release scripts changed during the build"; exit 1; }
+
+          app="target/macos/DICOM Browser.app"
+          built=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
+          [ "$built" = "$VERSION" ] || { echo "::error::the app says $built, Cargo.toml says $VERSION"; exit 1; }
+          mkdir -p "$WORK/src/target/macos"
+          /usr/bin/ditto "$app" "$WORK/src/target/macos/DICOM Browser.app"
+
+      - name: Write the signing secrets to files (0600, in the run's 0700 directory)
+        env:
+          APP_KEY_PEM: ${{ secrets.MACOS_APP_KEY_PEM }}
+          APP_CERT_PEM: ${{ secrets.MACOS_APP_CERT_PEM }}
+          INSTALLER_KEY_PEM: ${{ secrets.MACOS_INSTALLER_KEY_PEM }}
+          INSTALLER_CERT_PEM: ${{ secrets.MACOS_INSTALLER_CERT_PEM }}
+          APPLE_API_KEY_B64: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          umask 077
+          for name in APP_KEY_PEM APP_CERT_PEM INSTALLER_KEY_PEM INSTALLER_CERT_PEM APPLE_API_KEY_B64 APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            [ -n "${!name}" ] || { echo "::error::the secret behind $name is not set"; exit 1; }
+          done
+          [[ "$APPLE_API_KEY_ID" =~ ^[A-Z0-9]+$ ]] || { echo "::error::APPLE_API_KEY_ID is not a key id"; exit 1; }
+          s="$WORK/secrets"
+          mkdir "$s" "$s/app" "$s/installer" "$s/notary"
+          # printf is a builtin: the secrets go to the files without appearing in any argv.
+          printf '%s\n' "$APP_KEY_PEM" > "$s/app/key.pem"
+          printf '%s\n' "$APP_CERT_PEM" > "$s/app/cert.pem"
+          printf '%s\n' "$INSTALLER_KEY_PEM" > "$s/installer/key.pem"
+          printf '%s\n' "$INSTALLER_CERT_PEM" > "$s/installer/cert.pem"
+          printf '%s' "$APPLE_API_KEY_B64" > "$s/notary/AuthKey.p8.b64"
+          /usr/bin/base64 -D -i "$s/notary/AuthKey.p8.b64" -o "$s/notary/AuthKey_$APPLE_API_KEY_ID.p8"
+          rm -f "$s/notary/AuthKey.p8.b64"
+          printf '%s' "$APPLE_API_KEY_ID" > "$s/notary/key_id"
+          printf '%s' "$APPLE_API_ISSUER" > "$s/notary/issuer_id"
+
+      - name: Sign, notarise and staple the app
+        run: |
+          /usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp}" \
+            /bin/bash "$WORK/src/tools/macos/sign_app.sh" "$WORK/secrets/app" "$WORK/secrets/notary" \
+            "$WORK/src/target/macos/DICOM Browser.app" "$WORK/out/DICOM-Browser-$VERSION-macos-arm64.zip"
+          rm -rf "${WORK:?}/secrets/app"
+
+      - name: Build, sign, notarise and staple the installer package
+        run: |
+          /usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp}" \
+            /bin/bash "$WORK/src/tools/macos/sign_pkg.sh" "$WORK/secrets/installer" "$WORK/secrets/notary" "$WORK/src"
+          rm -rf "${WORK:?}/secrets"
+          /usr/bin/ditto "$WORK/src/target/macos/DICOM-Browser-$VERSION.pkg" "$WORK/out/DICOM-Browser-$VERSION-macos-arm64.pkg"
+          (cd "$WORK/out" && /usr/bin/shasum -a 256 ./*)
+
+      - name: Tag and publish the release
+        env:
+          GITEA_TOKEN: ${{ github.token }}
+          API: ${{ github.api_url }}
+        run: |
+          printf '%s\n' "Apple Silicon (arm64), signed with Developer ID, notarised and stapled." \
+            "Built from $GITHUB_SHA. NOT for clinical use." > "$WORK/notes.md"
+          "$WORK/src/tools/macos/gitea_publish_release.sh" "$API" "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" \
+            "DICOM Browser $VERSION (macOS)" "$WORK/notes.md" \
+            "$WORK/out/DICOM-Browser-$VERSION-macos-arm64.pkg" "$WORK/out/DICOM-Browser-$VERSION-macos-arm64.zip"
+
+      - name: Remove the keychains, key files and work directory; restore the search list
+        if: always()
+        run: |
+          if [ -z "${WORK:-}" ]; then
+            echo "no work directory was made; nothing to clean"
+            exit 0
+          fi
+          case "$WORK" in
+            "${TMPDIR:-/tmp}"/dicom-browser-release.??????) ;;
+            *) echo "::error::refusing to clean \"$WORK\": not this workflow's work directory"; exit 1 ;;
+          esac
+          failed=0
+          if [ -s "$WORK/keychains.orig" ]; then
+            original=()
+            while IFS= read -r line; do original+=("$line"); done < "$WORK/keychains.orig"
+            if ! out=$(/usr/bin/security list-keychains -d user -s "${original[@]}" 2>&1); then
+              echo "::warning::could not restore the keychain search list (${original[*]}): $out"
+              failed=1
+            fi
+          fi
+          if [ -d "$WORK/secrets" ]; then
+            while IFS= read -r -d '' kc; do
+              if ! out=$(/usr/bin/security delete-keychain "$kc" 2>&1); then
+                echo "::warning::could not delete keychain $kc: $out"
+                failed=1
+              fi
+            done < <(find "$WORK/secrets" -name '*.keychain-db' -print0)
+          fi
+          if ! out=$(rm -rf "${WORK:?}" 2>&1); then
+            echo "::warning::could not remove $WORK (it may hold key files): $out"
+            failed=1
+          fi
+          if [ -e "$WORK" ]; then
+            echo "::warning::$WORK still exists"
+            failed=1
+          fi
+          exit "$failed"
