@@ -7,8 +7,8 @@
 #   SIGN_ONLY=1 SIGN_IDENTITY=… tools/macos/bundle.sh   # sign an app built earlier
 #
 # Output: target/macos/DICOM Browser.app
-# The version comes from Cargo.toml. Signing with a Developer ID and
-# notarising happen outside Gitea (sign_release_on_studio.sh); this script only signs.
+# The version comes from Cargo.toml. Notarising is a separate step after this
+# script; this script only signs.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"

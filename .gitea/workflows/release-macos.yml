@@ -13,7 +13,7 @@
 #
 # It refuses before building when the tag already names another commit (bump the version), and
 # again before publishing; and it refuses to add to a release that is no longer a pre-release
-# (already signed and published). Tag lookups go through tools/macos/gitea_tag_commit.sh: only
+# (already signed and published). Tag lookups go through .gitea/macos-release/gitea_tag_commit.sh: only
 # Gitea's exact missing-tag answer (HTTP 404 "tag doesn't exist: <tag>") counts as "no tag"; any
 # other failure stops the run with Gitea's message.
 #
@@ -25,12 +25,12 @@
 # Hygiene:
 #   - The build runs under `env -i` (HOME, PATH, TMPDIR only), so the token is not in its
 #     environment, and the checkout does not keep the token in .git/config.
-#   - The packaging and publishing scripts run from a copy of tools/macos taken from the commit
-#     with `git archive` BEFORE the build, checked against a digest recorded then (a step output,
+#   - The packaging and publishing scripts run from a copy of .gitea/macos-release and
+#     tools/macos (build_pkg.sh, check_pkg_*.sh, installer/) taken from the commit with `git archive` BEFORE the build, checked against a digest recorded then (a step output,
 #     which the build cannot rewrite). After the build, the work tree must be clean and HEAD's tree
 #     unchanged, or the run stops.
 #
-# SIGNING happens outside Gitea, by hand on the Studio: tools/macos/sign_release_on_studio.sh,
+# SIGNING happens outside Gitea, by hand on the Studio: .gitea/macos-release/sign_release_on_studio.sh,
 # run as the user who owns ~/midst-signing, downloads this release's unsigned zip, checks it,
 # signs, notarises and staples the app and a package built from it, uploads the signed files to
 # the same release, and with --publish marks it published. No signing or notary key is in Gitea.
@@ -78,7 +78,7 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected version \"$version\" in Cargo.toml"; exit 1; }
           tag="macos-v$version"
-          tagged=$(tools/macos/gitea_tag_commit.sh "$API" "$GITHUB_REPOSITORY" "$tag")
+          tagged=$(.gitea/macos-release/gitea_tag_commit.sh "$API" "$GITHUB_REPOSITORY" "$tag")
           if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
             echo "::error::$tag already tags $tagged, not $GITHUB_SHA. Bump the version in Cargo.toml."
             exit 1
@@ -93,11 +93,11 @@ jobs:
           } >> "$GITHUB_ENV"
 
           mkdir "$work/src" "$work/out"
-          /usr/bin/git archive --format=tar "$GITHUB_SHA" tools/macos | /usr/bin/tar -x -C "$work/src" -f -
+          /usr/bin/git archive --format=tar "$GITHUB_SHA" .gitea/macos-release tools/macos | /usr/bin/tar -x -C "$work/src" -f -
           digest=$( (cd "$work/src" && find . -type f -print0 | sort -z | xargs -0 /usr/bin/shasum -a 256) | /usr/bin/shasum -a 256 | cut -d' ' -f1)
           echo "scripts_digest=$digest" >> "$GITHUB_OUTPUT"
           echo "tree=$(/usr/bin/git rev-parse "$GITHUB_SHA^{tree}")" >> "$GITHUB_OUTPUT"
-          echo "release scripts: $work/src/tools/macos (sha256 of listing $digest)"
+          echo "release scripts: $work/src/.gitea/macos-release and $work/src/tools/macos (sha256 of listing $digest)"
 
       - name: Build the app (no token, env -i)
         run: |
@@ -147,8 +147,8 @@ jobs:
           base="DICOM-Browser-$VERSION-macos-arm64-unsigned"
           printf '%s\n' "UNSIGNED build: not signed with Developer ID and not notarised; macOS will refuse to open it normally." \
             "Apple Silicon (arm64), built from $GITHUB_SHA. The signed files are added to this release on the Studio" \
-            "(tools/macos/sign_release_on_studio.sh). NOT for clinical use." > "$WORK/notes.md"
-          "$WORK/src/tools/macos/gitea_publish_release.sh" --prerelease "$API" "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" \
+            "(.gitea/macos-release/sign_release_on_studio.sh). NOT for clinical use." > "$WORK/notes.md"
+          "$WORK/src/.gitea/macos-release/gitea_publish_release.sh" --prerelease "$API" "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" \
             "DICOM Browser $VERSION (macOS) UNSIGNED, awaiting signing" "$WORK/notes.md" \
             "$WORK/out/$base.zip" "$WORK/out/$base.pkg" "$WORK/out/$base.sha256"
 

@@ -2,15 +2,15 @@
 # Build the installer package with build_pkg.sh, signed with a Developer ID Installer identity,
 # then notarise, staple and assess it.
 #
-#   tools/macos/sign_pkg.sh <identity dir> <notary dir> <pkg root>
-#   tools/macos/sign_pkg.sh --no-notarize - - <pkg root>              # local test: unsigned package
-#   tools/macos/sign_pkg.sh --no-notarize <identity dir> - <pkg root> # local test: keychain path
+#   .gitea/macos-release/sign_pkg.sh <identity dir> <notary dir> <pkg root>
+#   .gitea/macos-release/sign_pkg.sh --no-notarize - - <pkg root>              # local test: unsigned package
+#   .gitea/macos-release/sign_pkg.sh --no-notarize <identity dir> - <pkg root> # local test: keychain path
 #
 #   <identity dir>  key.pem and cert.pem (Developer ID Installer); the throwaway keychain is made
 #                   here and deleted on exit
 #   <notary dir>    AuthKey_<id>.p8, key_id, issuer_id
-#   <pkg root>      the copy of the repository build_pkg.sh runs in: <pkg root>/tools/macos (this
-#                   directory) and <pkg root>/target/macos/DICOM Browser.app, already signed,
+#   <pkg root>      the copy of the repository build_pkg.sh runs in: <pkg root>/tools/macos (a copy of
+#                   the clone's tools/macos, which holds build_pkg.sh and installer/) and <pkg root>/target/macos/DICOM Browser.app, already signed,
 #                   notarised and stapled by sign_app.sh
 #
 # Output: <pkg root>/target/macos/DICOM-Browser-<version>.pkg (its path is the last line printed).
@@ -24,7 +24,7 @@ identity_dir="$1"
 notary_dir="$2"
 root="$3"
 
-# shellcheck source=tools/macos/lib_signing.sh
+# shellcheck source=.gitea/macos-release/lib_signing.sh
 . "$(dirname "$0")/lib_signing.sh"
 
 app="$root/target/macos/DICOM Browser.app"

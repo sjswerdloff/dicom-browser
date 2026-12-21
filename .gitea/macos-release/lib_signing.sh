@@ -5,7 +5,7 @@
 # (dicom_browser_sign_notarize_on_studio.sh, dicom_browser_sign_pkg_on_studio.sh):
 #   - the key and certificate (PEM files) are packed into a temporary .p12 whose random password
 #     reaches openssl through the environment, imported, and the .p12 deleted at once;
-#   - Apple's Developer ID G2 intermediate (tools/macos/certs, public) is imported beside them;
+#   - Apple's Developer ID G2 intermediate (.gitea/macos-release/certs, public) is imported beside them;
 #   - the keychain is put on the user's search list for the run (codesign needs it there to build
 #     the chain), and the ORIGINAL list is put back and the keychain deleted on exit.
 #

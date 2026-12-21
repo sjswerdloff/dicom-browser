@@ -4,8 +4,8 @@
 # dicom-browser that has the release's commit (git fetch first). Gitea never holds a signing key.
 #
 #   GITEA_TOKEN_FILE=<path to a file holding a Gitea token> \
-#     tools/macos/sign_release_on_studio.sh [--publish] [--keep-work] [--api URL] [--repo owner/repo] <tag>
-#   tools/macos/sign_release_on_studio.sh --ad-hoc [--api URL] [--repo owner/repo] <tag>   # test, no keys
+#     .gitea/macos-release/sign_release_on_studio.sh [--publish] [--keep-work] [--api URL] [--repo owner/repo] <tag>
+#   .gitea/macos-release/sign_release_on_studio.sh --ad-hoc [--api URL] [--repo owner/repo] <tag>   # test, no keys
 #
 #   <tag>        macos-v<version>, the tag the release workflow made
 #   --publish    after the signed files are uploaded and checked, mark the release as no longer a
@@ -39,8 +39,8 @@
 # upload DICOM-Browser-<v>-macos-arm64.zip, .pkg and .sha256 to the same release; then, with
 # --publish, mark it published.
 #
-# Code it runs: only this clone's tools/macos. It refuses unless this clone's build_pkg.sh and
-# installer/ are identical to the release commit's, so the package is the one that commit defines.
+# Code it runs: only this clone's .gitea/macos-release (these scripts) and tools/macos (build_pkg.sh
+# and installer/). It refuses unless this clone's build_pkg.sh and installer/ are identical to the release commit's, so the package is the one that commit defines.
 #
 # Exit: 0 done; 1 a step failed; 64 usage.
 set -euo pipefail
@@ -145,7 +145,7 @@ if [ "$adhoc" = 0 ]; then
   [[ "$key_id" =~ ^[A-Z0-9]+$ ]] || fail "$notary_key is not named AuthKey_<key id>.p8"
 fi
 
-# shellcheck source=tools/macos/lib_gitea.sh
+# shellcheck source=.gitea/macos-release/lib_gitea.sh
 . "$here/lib_gitea.sh"
 unset GITEA_TOKEN # reads are anonymous; the token is set only for the uploads
 gitea_api_init    # before our trap: it sets its own, which on_exit replaces and calls
@@ -234,10 +234,11 @@ got_id=$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app_in/Contents/
 echo "verified: DICOM Browser.app $got_version ($got_id), seal intact"
 
 # 5. Sign the app, build and sign the package. The package root is a copy of this clone's
-# tools/macos (packaging scripts identical to $sha's, checked above) beside the app.
+# tools/macos (packaging scripts identical to $sha's, checked above) beside the app; the signing
+# scripts run from here (.gitea/macos-release) and are not copied into it.
 root="$work/pkgroot"
 mkdir -p "$root/tools" "$root/target/macos"
-/usr/bin/ditto "$here" "$root/tools/macos"
+/usr/bin/ditto "$clone/tools/macos" "$root/tools/macos"
 /usr/bin/ditto "$app_in" "$root/target/macos/DICOM Browser.app"
 app="$root/target/macos/DICOM Browser.app"
 
