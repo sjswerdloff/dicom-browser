@@ -5,9 +5,12 @@ name: Release macOS app
 # notarises and staples it, tags the commit macos-v<Cargo.toml version>, and
 # attaches the zipped app to that tag's release.
 #
-# Order matters: the build (every dependency's build.rs and proc macros) runs
-# BEFORE any signing secret is on the machine. Secrets enter only in the steps
-# that sign, notarise and publish.
+# Two jobs on two runners. `build` runs every dependency's build.rs and proc
+# macros and holds no secret. `sign-notarise-publish` starts on a fresh runner,
+# takes only the assembled app (a ditto zip, checked by SHA-256), and is the
+# only job that sees the signing secrets. Nothing from the build executes there:
+# the app is signed and assessed, never run. (Same split as dcmQTreePy's
+# release.yml after its #34/#46.)
 #
 # It refuses, before tagging or publishing anything, when the tag already
 # names a different commit (bump the version), or a secret is missing. Tag
@@ -38,13 +41,52 @@ defaults:
     shell: bash
 
 jobs:
-  release:
+  build:
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Build and assemble the universal app (no secrets in this job)
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          UNIVERSAL=1 tools/macos/bundle.sh
+          lipo -archs "target/macos/DICOM Browser.app/Contents/MacOS/dicom_browser"
+          mkdir -p dist
+          ditto -c -k --keepParent "target/macos/DICOM Browser.app" dist/app-unsigned.zip
+          (cd dist && shasum -a 256 app-unsigned.zip > app-unsigned.zip.sha256 && cat app-unsigned.zip.sha256)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: app-unsigned
+          path: |
+            dist/app-unsigned.zip
+            dist/app-unsigned.zip.sha256
+          if-no-files-found: error
+
+  sign-notarise-publish:
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: app-unsigned
+          path: dist
+
+      - name: Check the artifact's SHA-256 and restore the app
+        run: |
+          (cd dist && shasum -a 256 -c app-unsigned.zip.sha256)
+          mkdir -p target/macos
+          ditto -x -k dist/app-unsigned.zip target/macos
+          test -d "target/macos/DICOM Browser.app"
 
       - name: Read the version and refuse a tag that names other code
         env:
@@ -61,14 +103,6 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "TAG=$tag" >> "$GITHUB_ENV"
           echo "Releasing $tag from $GITHUB_SHA"
-
-      # No secrets in this step or before it, apart from the job token above.
-      - name: Build and assemble the universal app (unsigned)
-        run: |
-          rustup toolchain install
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          UNIVERSAL=1 tools/macos/bundle.sh
-          lipo -archs "target/macos/DICOM Browser.app/Contents/MacOS/dicom_browser"
 
       - name: Import the signing certificate into a keychain made here
         env:
