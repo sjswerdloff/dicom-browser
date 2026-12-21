@@ -10,6 +10,8 @@ pub mod dicomhelper;
 mod instance_cache;
 mod instance_ref_from;
 mod logging;
+#[cfg(target_os = "macos")]
+mod macos_open;
 mod markdown_pdf;
 pub mod model;
 mod os_identity;
@@ -207,7 +209,9 @@ fn main() -> eframe::Result<()> {
                 .map(|(left, right)| vec![PathBuf::from(left), PathBuf::from(right)])
         });
 
+    // On macOS the initial `None` is always replaced (macos_open below).
     #[allow(unused_mut)]
+    #[cfg_attr(target_os = "macos", allow(unused_assignments))]
     let mut ipc_rx: Option<std::sync::mpsc::Receiver<Vec<std::path::PathBuf>>> = None;
     #[allow(unused_mut)]
     let mut single_instance_guard: Option<single_instance::SingleInstanceGuard> = None;
@@ -237,6 +241,15 @@ fn main() -> eframe::Result<()> {
 
     let _single_instance_guard = single_instance_guard;
 
+    // macOS: files opened from Finder arrive as an Apple Event; the handler is
+    // installed in the app creator, once the event loop exists.
+    #[cfg(target_os = "macos")]
+    let macos_open_tx = {
+        let (tx, rx) = std::sync::mpsc::channel();
+        ipc_rx = Some(rx);
+        tx
+    };
+
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../icon/dicom_browser_logo.png"))
         .expect("Failed to load application icon");
 
@@ -259,6 +272,8 @@ fn main() -> eframe::Result<()> {
         "DICOM Browser",
         native_options,
         Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            macos_open::install(macos_open_tx);
             configure_fonts(&cc.egui_ctx);
             cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
             cc.egui_ctx
