@@ -241,14 +241,15 @@ fn main() -> eframe::Result<()> {
 
     let _single_instance_guard = single_instance_guard;
 
-    // macOS: files opened from Finder arrive as an Apple Event; the handler is
-    // installed in the app creator, once the event loop exists.
+    // macOS: files opened from Finder arrive as an Apple Event. Installed
+    // before the event loop starts, so a launch-time open isn't missed.
     #[cfg(target_os = "macos")]
-    let macos_open_tx = {
+    {
         let (tx, rx) = std::sync::mpsc::channel();
-        ipc_rx = Some(rx);
-        tx
-    };
+        if macos_open::install(tx) {
+            ipc_rx = Some(rx);
+        }
+    }
 
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../icon/dicom_browser_logo.png"))
         .expect("Failed to load application icon");
@@ -272,8 +273,6 @@ fn main() -> eframe::Result<()> {
         "DICOM Browser",
         native_options,
         Box::new(move |cc| {
-            #[cfg(target_os = "macos")]
-            macos_open::install(macos_open_tx);
             configure_fonts(&cc.egui_ctx);
             cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
             cc.egui_ctx
